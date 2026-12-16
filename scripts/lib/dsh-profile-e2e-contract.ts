@@ -388,6 +388,7 @@ export const expectedTools = [
   "banca_context",
   "banca_auditar",
   "banca_sintese",
+  "banca_evidencia",
   "banca_corrigir",
   "banca_refs",
   "banca_ia",

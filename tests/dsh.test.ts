@@ -5,7 +5,7 @@ import { selectDshNativeTestGate } from "./dsh-native-test-gate"
 // The default path exercises the packaged entry and synthetic workspace only.
 // The native section remains available for an explicitly authorized real-host
 // check; ToolRuntime imports are forbidden without the two-part opt-in gate.
-test("DSH bundle exposes 16 tools hermetically and gates native ToolRuntime proofs behind explicit authorization", () => {
+test("DSH bundle exposes 17 tools hermetically and gates native ToolRuntime proofs behind explicit authorization", () => {
   const build = spawnSync("bun", ["run", "build"], { encoding: "utf8" })
   expect(build.status, build.stderr).toBe(0)
   const nativeGate = selectDshNativeTestGate(process.env)
@@ -51,7 +51,7 @@ await plugin.apply({
   },
   get: () => undefined,
 });
-const names = ['init','status','context','auditar','sintese','corrigir','refs','ia','plagio','loop','snapshot','compile','checklist','restore','validate','contract'].map(n => 'banca_' + n);
+const names = ['init','status','context','auditar','sintese','evidencia','corrigir','refs','ia','plagio','loop','snapshot','compile','checklist','restore','validate','contract'].map(n => 'banca_' + n);
 assert.deepEqual([...tools.keys()].sort(), names.sort());
 assert(plugin.inject.includes('tools'));
 assert((await provider.list({})).some(s => s.name === 'banca-avaliacao'));
@@ -66,6 +66,11 @@ try {
   writeFileSync(join(root, 'main.tex'), 'Conteudo academico de teste.');
   const context = tools.get('banca_context');
   const exec = { agent: { session: { header: { cwd: root } } }, signal: new AbortController().signal };
+  const query = tools.get('banca_evidencia');
+  assert.deepEqual(Object.keys(query.parameters.properties).sort(), ['findingId', 'planId']);
+  const ids = { planId: '0'.repeat(64), findingId: '1'.repeat(64) };
+  assert.deepEqual(JSON.parse(await query.execute({ ...ids, projectRoot: '../ignored' }, exec)), { status: 'source_unavailable' });
+  assert(!existsSync(join(root, '.banca')));
   const init = await tools.get('banca_init').execute({}, exec);
   assert.match(init, /assets installed/);
   assert.equal(
@@ -81,7 +86,7 @@ try {
   await assert.rejects(() => context.execute({ completedBatchId: 42 }, exec));
   const controller = new AbortController(); controller.abort();
   await assert.rejects(() => context.execute({}, {...exec, signal:controller.signal}));
-  console.log('PASS: 16 tools, schemas, skills, session cwd, execution, validation, cancellation');
+  console.log('PASS: 17 tools, schemas, skills, session cwd, execution, validation, cancellation');
 } finally {
   rmSync(root, { recursive: true, force: true });
   assert.equal(existsSync(root), false, 'synthetic workspace teardown must remove temporary files');
@@ -98,7 +103,7 @@ if (nativeGate.mode !== 'authorized') {
   // Native registration through the real tools service. The guard registered
   // by apply() lands in the global layer and is consulted for every dispatch.
   await plugin.apply(hostCtx);
-  assert.equal(runtime.schemas().length, 16);
+  assert.equal(runtime.schemas().length, 17);
   const signal = () => new AbortController().signal;
   const guardRoot = mkdtempSync(join(tmpdir(), 'dshbanca-guard-'));
   try {
@@ -191,7 +196,7 @@ if (nativeGate.mode !== 'authorized') {
     assert.equal(victimAfter.isError, false, JSON.stringify(victimAfter));
     await auditorScope.dispose();
     await correctorScope.dispose();
-    console.log('NATIVE_GUARD_PASS dsh@' + hostVersion + ': real ToolRuntime registered 16 tools; denied auditor and unverified-subagent mutations before body execution; allowed verified corrector; scope guard lifecycle verified');
+    console.log('NATIVE_GUARD_PASS dsh@' + hostVersion + ': real ToolRuntime registered 17 tools; denied auditor and unverified-subagent mutations before body execution; allowed verified corrector; scope guard lifecycle verified');
   } finally { rmSync(guardRoot, { recursive: true, force: true }); }
 }
 `], {
@@ -199,7 +204,7 @@ if (nativeGate.mode !== 'authorized') {
     env: childEnv,
   })
   expect(run.status, run.stderr).toBe(0)
-  expect(run.stdout).toContain("PASS: 16 tools")
+  expect(run.stdout).toContain("PASS: 17 tools")
   if (nativeGate.mode === "authorized") {
     expect(run.stdout).toContain("NATIVE_GUARD_PASS")
     console.log("NATIVE_GUARD_PASS: explicitly authorized by both required inputs")
