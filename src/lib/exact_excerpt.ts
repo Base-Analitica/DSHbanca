@@ -3,7 +3,9 @@ export type ExactExcerptResult =
   | { status: 'unique'; start: number; end: number; before: string; after: string };
 
 export function selectExactExcerpt(text: string, anchor: string): ExactExcerptResult {
-  if (anchor.length === 0 || /[\r\n]/u.test(anchor)) return { status: 'invalid' };
+  if (typeof text !== 'string' || typeof anchor !== 'string' || anchor.length === 0) {
+    return { status: 'invalid' };
+  }
 
   const first = text.indexOf(anchor);
   if (first === -1) return { status: 'absent' };
@@ -16,13 +18,10 @@ export function selectExactExcerpt(text: string, anchor: string): ExactExcerptRe
     boundaries.add(part.index);
     boundaries.add(part.index + part.segment.length);
   }
-  let start = first;
-  let excerptEnd = end;
-  while (!boundaries.has(start)) start--;
-  while (!boundaries.has(excerptEnd)) excerptEnd++;
+  if (!boundaries.has(first) || !boundaries.has(end)) return { status: 'invalid' };
 
   return {
     status: 'unique', start: first, end,
-    before: text.slice(0, start), after: text.slice(excerptEnd),
+    before: text.slice(0, first), after: text.slice(end),
   };
 }
