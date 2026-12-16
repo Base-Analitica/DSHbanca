@@ -4,6 +4,7 @@ import { z } from "zod"
 import { defineBancaTool } from "../lib/tool"
 import { loadConfig } from "../lib/config"
 import { ensureRealDirInsideRoot, PathTraversalError, resolveRealInsideRoot } from "../lib/safe_paths"
+import { ingestionDiagnostic } from "../lib/ingestion"
 import { loadCanonicalLatexManuscript } from "../lib/latex_loader"
 import { planExhaustiveAnalysisBatches } from "../lib/analysis_coverage"
 import {
@@ -258,6 +259,14 @@ export const bancaContext = defineBancaTool({
     const maxCharactersPerBatch = config.analysis.maxCharactersPerBatch
 
     const manuscript = loadCanonicalLatexManuscript(root, config)
+    const ingestion = ingestionDiagnostic(manuscript)
+    if (ingestion.code === "invalid_config") {
+      return [
+        "context blocked: configuration is invalid",
+        "code=invalid_config",
+        `message=${ingestion.message}`,
+      ].join("\n")
+    }
     const plan = planExhaustiveAnalysisBatches(manuscript, maxCharactersPerBatch)
     // Shallow copy of canonical diagnostics — path safety belongs to the loader.
     const diagnostics = plan.diagnostics.map((d) => ({ ...d }))
@@ -265,7 +274,7 @@ export const bancaContext = defineBancaTool({
     if (plan.status === "blocked") {
       // Blocked plan: do not create or modify any checkpoint file.
       const diagSummary = diagnostics
-        .map((d) => `${d.code}: ${d.message}`)
+        .map((d) => d.code)
         .join("; ")
       return [
         "context blocked: manuscript or exhaustive plan is incomplete",
@@ -275,6 +284,7 @@ export const bancaContext = defineBancaTool({
         `batchCount=0`,
         `coveragePercent=0`,
         diagnostics.length > 0 ? `diagnostics: ${diagSummary}` : "diagnostics: (none)",
+        `ingestion=${ingestion.code}: ${ingestion.message}`,
       ].join("\n")
     }
 

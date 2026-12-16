@@ -13,6 +13,7 @@ import { z } from "zod"
 import { defineBancaTool } from "../lib/tool"
 import { loadConfig } from "../lib/config"
 import { PathTraversalError } from "../lib/safe_paths"
+import { ingestionDiagnostic } from "../lib/ingestion"
 import { loadCanonicalLatexManuscript } from "../lib/latex_loader"
 import { planExhaustiveAnalysisBatches } from "../lib/analysis_coverage"
 import {
@@ -110,8 +111,13 @@ export const bancaSintese = defineBancaTool({
     }
 
     let plan
+    let ingestion: { code: string; message: string }
     try {
       const manuscript = loadCanonicalLatexManuscript(root, config)
+      ingestion = ingestionDiagnostic(manuscript)
+      if (ingestion.code === "invalid_config") {
+        return formatError("invalid_config", ingestion.message)
+      }
       plan = planExhaustiveAnalysisBatches(
         manuscript,
         config.analysis.maxCharactersPerBatch,
@@ -120,6 +126,14 @@ export const bancaSintese = defineBancaTool({
       return formatError(
         "unexpected",
         "an unexpected manuscript planning error occurred",
+      )
+    }
+
+    if (plan.status === "blocked") {
+      const diagnosticCodes = plan.diagnostics.map((diagnostic) => diagnostic.code).join("; ") || "(none)"
+      return formatError(
+        "blocked_plan",
+        `manuscript or exhaustive plan is incomplete; diagnostics: ${diagnosticCodes}; ingestion=${ingestion.code}: ${ingestion.message}`,
       )
     }
 

@@ -1,3 +1,5 @@
+import { markConfigStatus, FORMAT_ERROR } from "./ingestion"
+import { isUtf8 } from "node:buffer"
 import { lstatSync, readFileSync, writeFileSync, type Stats } from "node:fs"
 import { join, resolve } from "node:path"
 import { ensureRealDirInsideRoot, PathTraversalError, prepareRealPathForWrite, resolveRealInsideRoot } from "./safe_paths"
@@ -182,7 +184,9 @@ function readConfigOrigin(projectRoot: string): ConfigOrigin {
   if (!destination.isFile()) throw new PathTraversalError(CONFIG_ORIGIN_REFUSED_UNSAFE)
   let content: string
   try {
-    content = readFileSync(canonicalPath, "utf-8")
+    const bytes = readFileSync(canonicalPath)
+    if (!isUtf8(bytes)) throw new PathTraversalError(CONFIG_ORIGIN_REFUSED_READ)
+    content = bytes.toString("utf-8")
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (typeof code === "string" && EXPECTED_CONFIG_READ_FAILURES.has(code)) {
@@ -193,18 +197,45 @@ function readConfigOrigin(projectRoot: string): ConfigOrigin {
   return { status: "present", content }
 }
 
+function configErrors(raw: any): string[] {
+  const errors: string[] = []
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return ["configuration must be an object"]
+  if (typeof raw.version !== "number" || !Number.isFinite(raw.version) || raw.version < 1) errors.push("version must be >= 1")
+  if (raw.manuscript !== undefined && (typeof raw.manuscript !== "object" || raw.manuscript === null || Array.isArray(raw.manuscript))) errors.push("manuscript must be an object")
+  else if (raw.manuscript) {
+    const format = raw.manuscript.format
+    if (format !== undefined && (typeof format !== "string" || !["latex", "markdown", "docx"].includes(format))) errors.push(FORMAT_ERROR)
+    if (raw.manuscript.root !== undefined && (typeof raw.manuscript.root !== "string" || raw.manuscript.root.trim().length === 0)) errors.push("manuscript.root is invalid")
+    if (raw.manuscript.main !== undefined && (typeof raw.manuscript.main !== "string" || raw.manuscript.main.trim().length === 0)) errors.push("manuscript.main is invalid")
+    if (raw.manuscript.chapters !== undefined && (!Array.isArray(raw.manuscript.chapters) || raw.manuscript.chapters.some((chapter: unknown) => typeof chapter !== "string" || chapter.trim().length === 0))) errors.push("manuscript.chapters must be an array of non-empty strings")
+  }
+  if (raw.targetScore !== undefined && (typeof raw.targetScore !== "number" || raw.targetScore < 0 || raw.targetScore > 10)) errors.push("targetScore must be 0-10")
+  if (raw.analysis !== undefined) {
+    if (typeof raw.analysis !== "object" || raw.analysis === null || Array.isArray(raw.analysis)) errors.push("analysis must be an object")
+    else {
+      if (raw.analysis.coverageMode !== undefined && raw.analysis.coverageMode !== "exhaustive") errors.push('analysis.coverageMode must be "exhaustive"')
+      if (raw.analysis.maxCharactersPerBatch !== undefined && raw.analysis.budgetCharacters !== undefined) errors.push("analysis must not define both maxCharactersPerBatch and budgetCharacters")
+      const limit = raw.analysis.maxCharactersPerBatch !== undefined ? raw.analysis.maxCharactersPerBatch : raw.analysis.budgetCharacters
+      if (limit !== undefined && (typeof limit !== "number" || !Number.isFinite(limit) || !Number.isInteger(limit) || limit <= 0)) errors.push("analysis.maxCharactersPerBatch must be a finite integer > 0")
+    }
+  }
+  return errors
+}
+
 export function loadConfig(projectRoot: string): Required<ProjectConfig> {
   const origin = readConfigOrigin(projectRoot)
   if (origin.status === "absent") return defaultConfig()
   try {
     const raw = JSON.parse(origin.content)
-    const migrated = migrate(raw)
-    return sanitizeConfig(migrated)
+    // Keep migration of legacy documents without a version; validate explicit values before normalization.
+    const errors = configErrors(raw?.version === undefined && raw && !Array.isArray(raw) && typeof raw === "object"
+      ? { ...raw, version: 1 } : raw)
+    const status = errors.length === 0 ? undefined
+      : errors.length === 1 && errors[0] === FORMAT_ERROR ? "incompatible_format" : "invalid_config"
+    return markConfigStatus(sanitizeConfig(migrate(raw)), status)
   } catch {
-    // Historical contract: invalid JSON in an internal, authorized regular file
-    // falls back to independent defaults. Origin and read refusals are decided
-    // before this read and therefore never reach this catch.
-    return defaultConfig()
+    // Keep legacy fallback for other consumers, but preserve refusal for ingestion.
+    return markConfigStatus(defaultConfig(), "invalid_config")
   }
 }
 
@@ -249,40 +280,15 @@ export function validateConfig(projectRoot: string): { valid: boolean; errors: s
   try {
     origin = readConfigOrigin(projectRoot)
   } catch (error) {
-    // Public contract preserved: a present but unauthorized/unreadable origin
-    // is reported through the structured `{ valid, errors }` result with a
-    // fixed, sanitized diagnostic instead of a raw filesystem message.
     if (error instanceof PathTraversalError) return { valid: false, errors: [error.message] }
     throw error
   }
   if (origin.status === "absent") return { valid: false, errors: ["config not found"] }
   try {
-    const raw = JSON.parse(origin.content)
-    const errs: string[] = []
-    if (typeof raw.version !== "number" || raw.version < 1) errs.push("version must be >= 1")
-    if (raw.manuscript?.format && !["latex", "markdown", "docx"].includes(raw.manuscript.format)) errs.push("manuscript.format must be latex|markdown|docx")
-    if (raw.targetScore !== undefined && (typeof raw.targetScore !== "number" || raw.targetScore < 0 || raw.targetScore > 10)) errs.push("targetScore must be 0-10")
-    if (raw.analysis !== undefined) {
-      if (typeof raw.analysis !== "object" || raw.analysis === null || Array.isArray(raw.analysis)) {
-        errs.push("analysis must be an object")
-      } else {
-        if (raw.analysis.coverageMode !== undefined && raw.analysis.coverageMode !== "exhaustive") {
-          errs.push('analysis.coverageMode must be "exhaustive"')
-        }
-        if (raw.analysis.maxCharactersPerBatch !== undefined && raw.analysis.budgetCharacters !== undefined) {
-          errs.push("analysis must not define both maxCharactersPerBatch and budgetCharacters")
-        }
-        const limit = raw.analysis.maxCharactersPerBatch !== undefined
-          ? raw.analysis.maxCharactersPerBatch
-          : raw.analysis.budgetCharacters
-        if (limit !== undefined && (typeof limit !== "number" || !Number.isFinite(limit) || !Number.isInteger(limit) || limit <= 0)) {
-          errs.push("analysis.maxCharactersPerBatch must be a finite integer > 0")
-        }
-      }
-    }
-    return { valid: errs.length === 0, errors: errs }
-  } catch (err: any) {
-    return { valid: false, errors: [err.message] }
+    const errors = configErrors(JSON.parse(origin.content))
+    return { valid: errors.length === 0, errors }
+  } catch {
+    return { valid: false, errors: ["configuration JSON is invalid"] }
   }
 }
 
