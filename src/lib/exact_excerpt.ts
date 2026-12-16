@@ -3,7 +3,7 @@ export type ExactExcerptResult =
   | { status: 'unique'; start: number; end: number; before: string; after: string };
 
 export function selectExactExcerpt(text: string, anchor: string): ExactExcerptResult {
-  if (typeof text !== 'string' || typeof anchor !== 'string' || anchor.length === 0) {
+  if (typeof text !== 'string' || typeof anchor !== 'string' || anchor.length === 0 || /^\s+$/u.test(anchor)) {
     return { status: 'invalid' };
   }
 

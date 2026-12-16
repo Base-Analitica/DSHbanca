@@ -13,10 +13,10 @@ describe('selectExactExcerpt', () => {
     expect(selectExactExcerpt('abc', 'z')).toEqual({ status: 'absent' });
     expect(selectExactExcerpt('ababa', 'aba')).toEqual({ status: 'ambiguous' });
     expect(selectExactExcerpt('abc', '')).toEqual({ status: 'invalid' });
-    expect(selectExactExcerpt('abc', '\n')).toEqual({ status: 'absent' });
+    expect(selectExactExcerpt('abc', '\n')).toEqual({ status: 'invalid' });
   });
 
-  test('expands excerpt boundaries to grapheme boundaries', () => {
+  test('returns context only at exact grapheme boundaries', () => {
     const text = 'e\u0301 x';
     expect(selectExactExcerpt(text, 'x')).toEqual({
       status: 'unique', start: 3, end: 4, before: 'e\u0301 ', after: '',
@@ -52,12 +52,12 @@ describe('grapheme-safe exact anchors', () => {
     }
   });
 
-  test('allows whitespace-only anchors and multiline literals including CRLF', () => {
-    expect(selectExactExcerpt('a  b', '  ').status).toBe('unique');
-    expect(selectExactExcerpt('a\r\nb', '\r\n')).toEqual({
-      status: 'unique', start: 1, end: 3, before: 'a', after: 'b',
+  test('rejects whitespace-only anchors and accepts complete CRLF literals', () => {
+    expect(selectExactExcerpt('a  b', '  ')).toEqual({ status: 'invalid' });
+    expect(selectExactExcerpt('a\r\nb', 'a\r\n')).toEqual({
+      status: 'unique', start: 0, end: 3, before: '', after: 'b',
     });
-    expect(selectExactExcerpt('a\r\nb', '\r')).toEqual({ status: 'invalid' });
+    expect(selectExactExcerpt('a\r\nb', 'a\r')).toEqual({ status: 'invalid' });
   });
 
   test('returns invalid for non-string runtime inputs', () => {
