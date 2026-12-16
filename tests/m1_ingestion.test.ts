@@ -138,12 +138,42 @@ startxref
     expect(loadCanonicalLatexManuscript(root, loadConfig(root)).complete).toBe(true)
   })
 
+  const maintainerVerbatimExample = String.raw`\documentclass{article}
+\begin{document}
+\begin{verbatim}
+%PDF-1.7
+1 0 obj
+\end{verbatim}
+\end{document}`
+  test.each([
+    ["verbatim example", maintainerVerbatimExample, ""],
+    ["text before PDF-like signature", "Texto anterior preservado.\n%PDF-1.7\n1 0 obj\nContinuação preservada.", ""],
+    ["modular document with verbatim example",
+      "\\documentclass{article}\n\\begin{document}\n\\input{chapters/pdf-example}\n\\end{document}",
+      "\\begin{verbatim}\n%PDF-1.7\n1 0 obj\n\\end{verbatim}"],
+  ])("preserves LaTeX text and canonical identities for %s", (_label, mainText, chapter) => {
+    tree(root, { "main.tex": mainText })
+    if (chapter) tree(root, { "chapters/pdf-example.tex": chapter })
+    writeConfig(root, config("latex", "main.tex", []))
+    const loaded = loadCanonicalLatexManuscript(root, loadConfig(root))
+    expect(loaded.complete).toBe(true)
+    const sourceFile = chapter ? "chapters/pdf-example.tex" : "main.tex"
+    expect(loaded.orderedSources.find((source) => source.file === sourceFile)?.text).toBe(chapter || mainText)
+    expect(loaded.fingerprint).toMatch(/^[a-f0-9]{64}$/)
+    const plan = planExhaustiveAnalysisBatches(loaded, 50000)
+    expect(plan.status).toBe("complete")
+    expect(plan.fingerprint).toBe(loaded.fingerprint)
+    expect(computePlanIdentity(plan)).toMatch(/^[a-f0-9]{64}$/)
+  })
+
   const rejected = [
     ["declared Markdown", "markdown", "main.md", "# Texto", "unsupported_format"],
     ["declared DOCX", "docx", "main.docx", "not parsed", "unsupported_format"],
     ["PDF declaration", "pdf", "main.pdf", "%PDF-1.7\n", "incompatible_format"],
     ["unknown declaration", "unknown-format", "main.tex", VALID_TEX, "incompatible_format"],
     ["truncated PDF with object", "latex", "main.tex", "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>", "incompatible_format"],
+    ["PDF 2.0 with object", "latex", "main.tex", "%PDF-2.0\n1 0 obj\n<< /Type /Catalog >>", "incompatible_format"],
+    ["BOM and leading spaces before PDF 1.7", "latex", "main.tex", "\uFEFF   %PDF-1.7\n1 0 obj\n<< /Type /Catalog >>", "incompatible_format"],
     ["PDF with binary comment", "latex", "main.tex", Buffer.concat([Buffer.from("%PDF-1.5\n%"), Buffer.from([0xff, 0]), Buffer.from("\n1 0 obj\n")]), "incompatible_format"],
     ["misleading extension with PDF", "latex", "main.tex", pdf, "incompatible_format"],
     ["misleading extension with ZIP", "latex", "main.tex", docx, "binary_content"],

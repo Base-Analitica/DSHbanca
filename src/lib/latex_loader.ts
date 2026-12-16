@@ -167,7 +167,9 @@ function throwForInvalidContent(content: string | Uint8Array): void {
   // Check byte signatures without lossy UTF-8 decoding. A version header alone
   // is also a valid TeX comment; require an indirect object or PDF trailer.
   const prefix = bytes.subarray(0, 1024).toString("latin1")
-  if (/(?:^|[\r\n])(?:\xef\xbb\xbf)?[\t ]*%PDF-\d\.\d/.test(prefix)) {
+  // Treat a PDF signature as a file header only at byte zero (after an optional
+  // UTF-8 BOM and ASCII whitespace). A signature after TeX text is ordinary content.
+  if (/^(?:\xef\xbb\xbf)?[\x09-\x0d\x20]*%PDF-\d\.\d/.test(prefix)) {
     const body = bytes.toString("latin1")
     if (/(?:^|[\r\n])[\t ]*\d+[\t ]+\d+[\t ]+obj\b|\bstartxref\s+\d+\s+%%EOF/.test(body)) {
       throw Object.assign(new Error("PDF content"), { code: "PDF_CONTENT" })
