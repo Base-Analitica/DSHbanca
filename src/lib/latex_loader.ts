@@ -163,16 +163,17 @@ function spanForSlice(
 }
 
 function throwForInvalidContent(content: string | Uint8Array): void {
-  const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content
-  let offset = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0
-  while ((bytes[offset] >= 0x09 && bytes[offset] <= 0x0d) || bytes[offset] === 0x20) offset++
-  if (
-    bytes[offset] === 0x25 && bytes[offset + 1] === 0x50 && bytes[offset + 2] === 0x44 && bytes[offset + 3] === 0x46 &&
-    bytes[offset + 4] === 0x2d && bytes[offset + 5] >= 0x30 && bytes[offset + 5] <= 0x39 && bytes[offset + 6] === 0x2e &&
-    bytes[offset + 7] >= 0x30 && bytes[offset + 7] <= 0x39
-  ) throw Object.assign(new Error("PDF content"), { code: "PDF_CONTENT" })
-  if (bytes.includes(0)) throw Object.assign(new Error("binary content"), { code: "BINARY_CONTENT" })
-  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && [0x03, 0x05, 0x07].includes(bytes[2]) && [0x04, 0x06, 0x08].includes(bytes[3])) {
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content)
+  // Check byte signatures without lossy UTF-8 decoding. A version header alone
+  // is also a valid TeX comment; require an indirect object or PDF trailer.
+  const prefix = bytes.subarray(0, 1024).toString("latin1")
+  if (/(?:^|[\r\n])(?:\xef\xbb\xbf)?[\t ]*%PDF-\d\.\d/.test(prefix)) {
+    const body = bytes.toString("latin1")
+    if (/(?:^|[\r\n])[\t ]*\d+[\t ]+\d+[\t ]+obj\b|\bstartxref\s+\d+\s+%%EOF/.test(body)) {
+      throw Object.assign(new Error("PDF content"), { code: "PDF_CONTENT" })
+    }
+  }
+  if (bytes.includes(0) || /^PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(prefix)) {
     throw Object.assign(new Error("binary content"), { code: "BINARY_CONTENT" })
   }
   if (typeof content !== "string" && !isUtf8(bytes)) throw Object.assign(new Error("invalid UTF-8"), { code: "INVALID_ENCODING" })

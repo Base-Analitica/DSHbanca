@@ -133,12 +133,18 @@ startxref
 202
 %%EOF
 `
+  test.each(["%PDF-1.4\n\\documentclass{article}\n", "%PDF-1.7\nFragmento válido.", "%PDF-exemplo\nTexto."])("does not reject LaTeX comments: %s", (text) => {
+    tree(root, { "main.tex": text })
+    expect(loadCanonicalLatexManuscript(root, loadConfig(root)).complete).toBe(true)
+  })
+
   const rejected = [
     ["declared Markdown", "markdown", "main.md", "# Texto", "unsupported_format"],
     ["declared DOCX", "docx", "main.docx", "not parsed", "unsupported_format"],
     ["PDF declaration", "pdf", "main.pdf", "%PDF-1.7\n", "incompatible_format"],
     ["unknown declaration", "unknown-format", "main.tex", VALID_TEX, "incompatible_format"],
-    ["PDF signature", "latex", "main.tex", "%PDF-1.7\nnot LaTeX", "incompatible_format"],
+    ["truncated PDF with object", "latex", "main.tex", "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>", "incompatible_format"],
+    ["PDF with binary comment", "latex", "main.tex", Buffer.concat([Buffer.from("%PDF-1.5\n%"), Buffer.from([0xff, 0]), Buffer.from("\n1 0 obj\n")]), "incompatible_format"],
     ["misleading extension with PDF", "latex", "main.tex", pdf, "incompatible_format"],
     ["misleading extension with ZIP", "latex", "main.tex", docx, "binary_content"],
     ["NUL binary", "latex", "main.tex", Uint8Array.from([0x61, 0, 0x62]), "binary_content"],
