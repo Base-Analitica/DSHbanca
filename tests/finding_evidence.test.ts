@@ -8,7 +8,7 @@ import { loadConfig } from "../src/lib/config"
 import { loadCanonicalLatexManuscript } from "../src/lib/latex_loader"
 import { planExhaustiveAnalysisBatches } from "../src/lib/analysis_coverage"
 import { computePlanIdentity } from "../src/lib/analysis_checkpoint"
-import { createAnalysisFinding } from "../src/lib/analysis_findings"
+import { computeFindingIdentity, createAnalysisFinding } from "../src/lib/analysis_findings"
 import {
   ANALYSIS_FINDINGS_STORE_VERSION,
   saveAnalysisFindings,
@@ -172,6 +172,35 @@ describe("banca_evidencia: evidência verificável do finding (#194)", () => {
     }
     expectFailure(await execute(root, "../outside", first.finding.findingId), "invalid_provenance")
   })
+  test("rejects a hash-consistent finding outside the live batch", async () => {
+    const { planId, finding, store } = setup()
+    const outside = { ...finding, endLine: 999 }
+    outside.findingId = computeFindingIdentity(outside)
+    saveAnalysisFindings(root, { ...store, findings: [outside] })
+    expectFailure(await execute(root, planId, outside.findingId), "invalid_anchor")
+  })
+
+  test("rejects a corrupted v1 store without echoing its content", async () => {
+    const { planId, finding, store } = setup()
+    const path = join(root, ".banca", "analysis", "findings", `${planId}.json`)
+    store.findings[0].claim = "DO NOT ECHO"
+    writeFileSync(path, JSON.stringify(store))
+    expect(await execute(root, planId, finding.findingId)).toEqual({ status: "invalid_provenance" })
+  })
+
+  test("nested inclusion changes invalidate the receipt until exact restoration", async () => {
+    const chapter = join(root, "chapter.tex")
+    writeFileSync(chapter, "\\include{fragment}")
+    const main = "Antes\n\\input{chapter}\nDepois"
+    const { planId, finding } = setup(main, 50000, "TRECHO único")
+    const original = await execute(root, planId, finding.findingId)
+    expect(original.excerpt).toBe("TRECHO único")
+    writeFileSync(join(root, "main.tex"), "Outra seção\n" + main)
+    expectFailure(await execute(root, planId, finding.findingId), "stale_manuscript")
+    writeFileSync(join(root, "main.tex"), main)
+    expect(await execute(root, planId, finding.findingId)).toEqual(original)
+  })
+
   test("is deterministic and read-only, preserving manuscript and persisted-store hashes", async () => {
     const { planId, finding } = setup()
     const tools = await toolsModule.loadBancaTools()
