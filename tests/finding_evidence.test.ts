@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as toolsModule from "../src/lib/tools"
@@ -21,11 +21,10 @@ describe("banca_evidencia: evidência verificável do finding (#194)", () => {
   let root: string
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "finding-evidence-"))
-
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-  function setup(source = TEX, budget = 50000, fragment = "", lastLine?: number) {
+  function setup(source = TEX, budget = 50000, fragment = "", lastLine?: number, category = "argument") {
     mkdirSync(join(root, ".banca"), { recursive: true })
     writeFileSync(join(root, ".banca", "project.json"), JSON.stringify({
       version: 1,
@@ -40,7 +39,7 @@ describe("banca_evidencia: evidência verificável do finding (#194)", () => {
     const targetLine = (fragment || source).replace(/\r\n/g, "\n").split("\n").findIndex((line) => line.includes("TRECHO")) + 1
     const batch = plan.batches[0]
     const finding = createAnalysisFinding(plan, {
-      category: "argument", severity: "warning", claim: "Verificar a afirmação da linha",
+      category, severity: "warning", claim: "Verificar a afirmação da linha",
       evidence: "A fonte citada contém a afirmação", file: fragment ? "fragment.tex" : "main.tex", startLine: targetLine,
       endLine: lastLine ?? targetLine, sectionId: "sec:intro", manuscriptFingerprint: manuscript.fingerprint!, batchId: batch.batchId,
     })
@@ -70,7 +69,7 @@ describe("banca_evidencia: evidência verificável do finding (#194)", () => {
     const { planId, batch, finding } = setup()
     const before = createHash("sha256").update(readFileSync(join(root, "main.tex"))).digest("hex")
     const result = await execute(root, planId, finding.findingId)
-    expect(result).toMatchObject({
+    expect(structuredClone(result)).toMatchObject({
       status: "source_verified", precision: "line_range", findingId: finding.findingId,
       planId, batchId: batch.batchId, manuscriptFingerprint: finding.manuscriptFingerprint,
       source: { file: "main.tex", startLine: finding.startLine, endLine: finding.endLine,
@@ -124,6 +123,18 @@ describe("banca_evidencia: evidência verificável do finding (#194)", () => {
     expect(result.excerpt).toBe(fragment)
     expect(result.interpretation.declaredEvidence).toBe(finding.evidence)
   })
+  test.each(["TRECHO antes\\input{child}", "\\input{child}TRECHO depois"]) ("rejects partial source lines at includes: %s", async (main) => {
+    writeFileSync(join(root, "child.tex"), "Outra fonte")
+    const { planId, finding } = setup(main)
+    expectFailure(await execute(root, planId, finding.findingId), "unresolved_legacy")
+  })
+
+  test("does not expose a partial context line or split a supplementary character", async () => {
+    const { planId, finding } = setup("TRECHO\n🧪ABC\n", 12)
+    const result = await execute(root, planId, finding.findingId)
+    expect(result.context).toEqual({ before: "", after: "", truncated: true })
+  })
+
   test("fails closed for stale plan/budget, changed manuscript, and removed source", async () => {
     const stale = setup()
     writeFileSync(join(root, ".banca", "project.json"), JSON.stringify({
@@ -142,6 +153,17 @@ describe("banca_evidencia: evidência verificável do finding (#194)", () => {
     expectFailure(await execute(root, removed.planId, removed.finding.findingId), "source_unavailable")
   })
 
+  test("absence is not a literal quotation", async () => {
+    const { planId, finding } = setup(TEX, 50000, "", undefined, "absence")
+    expectFailure(await execute(root, planId, finding.findingId), "not_applicable")
+  })
+
+  test("bounds context before a very long supplementary line", async () => {
+    const { planId, finding } = setup("🧪".repeat(256) + "\nTRECHO\nOK")
+    const result = await execute(root, planId, finding.findingId)
+    expect(result.context).toEqual({ before: "", after: "OK", truncated: true })
+  })
+
   test("rejects paths and valid IDs from different plans", async () => {
     const first = setup()
     const second = setup("TRECHO diferente")
@@ -152,13 +174,22 @@ describe("banca_evidencia: evidência verificável do finding (#194)", () => {
   })
   test("is deterministic and read-only, preserving manuscript and persisted-store hashes", async () => {
     const { planId, finding } = setup()
-    const manuscriptPath = join(root, "main.tex")
-    const storePath = join(root, ".banca", "analysis", "findings", `${planId}.json`)
-    const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex")
-    const before = [hash(manuscriptPath), hash(storePath)]
+    const tools = await toolsModule.loadBancaTools()
+    const ctx = { directory: root }
+    await tools.banca_context.execute({}, ctx)
+    const { category, severity, claim, evidence, file, startLine, endLine, sectionId, manuscriptFingerprint, batchId } = finding
+    const receipt = await tools.banca_auditar.execute({ manuscriptFingerprint, batchId,
+      findings: [{ category, severity, claim, evidence, file, startLine, endLine, sectionId }] }, ctx)
+    expect(JSON.parse(String(receipt)).findings[0]).toEqual(finding)
+    const inventory = () => readdirSync(root, { recursive: true, encoding: "utf8" }).sort().map(name => {
+      const path = join(root, name)
+      return [name, statSync(path).isDirectory() ? null : createHash("sha256").update(readFileSync(path)).digest("hex")]
+    })
+    const before = inventory()
     const first = await execute(root, planId, finding.findingId)
     const second = await execute(root, planId, finding.findingId)
     expect(second).toEqual(first)
-    expect([hash(manuscriptPath), hash(storePath)]).toEqual(before)
+    expect(first.status).toBe("source_verified")
+    expect(inventory()).toEqual(before)
   })
 })

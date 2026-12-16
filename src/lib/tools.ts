@@ -15,6 +15,7 @@ export async function loadBancaTools() {
   const { bancaRestore } = await import("../tools/banca_restore")
   const { bancaValidate } = await import("../tools/banca_validate")
   const { bancaContract } = await import("../tools/banca_contract")
+  const { bancaEvidencia } = await import("../tools/banca_evidencia")
 
   return {
     banca_init: bancaInit,
@@ -33,5 +34,6 @@ export async function loadBancaTools() {
     banca_restore: bancaRestore,
     banca_validate: bancaValidate,
     banca_contract: bancaContract,
+    banca_evidencia: bancaEvidencia,
   }
 }

@@ -20,6 +20,8 @@ import { resolveLatexIncludePath } from "./latex_include_resolver"
 export const MANUSCRIPT_FINGERPRINT_VERSION = "openbanca-manuscript-v1"
 
 export interface SourceSpan {
+  /** Physical boundaries before include expansion; not part of the serialized v1 span. */
+  readonly lineEdges?: { firstComplete: boolean; lastComplete: boolean }
   file: string
   startLine: number
   endLine: number
@@ -159,7 +161,12 @@ function spanForSlice(
   const startLine = offsetToLine(lineStarts, start)
   // Last character of the slice determines endLine.
   const endLine = offsetToLine(lineStarts, end - 1)
-  return { file: publicFile, startLine, endLine, text }
+  // An include can consume a prefix or suffix of a physical line, even if
+  // nothing remains on the opposite side. Preserve that fact without re-reading.
+  return Object.defineProperty({ file: publicFile, startLine, endLine, text }, "lineEdges", {
+    value: { firstComplete: start === 0 || content[start - 1] === "\n",
+      lastComplete: end === content.length || content[end - 1] === "\n" },
+  })
 }
 
 function throwForInvalidContent(content: string | Uint8Array): void {
@@ -585,10 +592,9 @@ export function loadCanonicalLatexManuscript(
 
   const mainResult = loadLatexManuscript(projectRoot, mainRel, options)
 
-  const orderedSources: SourceSpan[] = mainResult.orderedSources.map((s) => ({
-    ...s,
-    file: normalizePublicPath(s.file),
-  }))
+  // Keep the loader's non-enumerable physical line boundaries on these fresh spans.
+  const orderedSources: SourceSpan[] = mainResult.orderedSources.slice()
+  for (const span of orderedSources) span.file = normalizePublicPath(span.file)
   const diagnostics: LoaderDiagnostic[] = [...mainResult.diagnostics]
   let complete = mainResult.complete
 
@@ -687,7 +693,8 @@ export function loadCanonicalLatexManuscript(
     for (const span of compResult.orderedSources) {
       const file = normalizePublicPath(span.file)
       if (snapshotPresent.has(file)) continue
-      orderedSources.push({ ...span, file })
+      span.file = file
+      orderedSources.push(span)
       present.add(file)
     }
     if (compResult.rootFile) {
