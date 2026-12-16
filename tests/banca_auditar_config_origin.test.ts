@@ -15,7 +15,7 @@
  * - known configuration refusals keep the tool envelope and a sanitized
  *   diagnosis mapped to the existing public codes (`unsafe_origin`,
  *   `inspection_failed`, `unreadable_origin`);
- * - absent/regular/malformed/internal-link configurations keep the historical
+ * - absent/regular/internal-link configurations keep the historical
  *   audit flow (defaults, plan, fingerprint check, blocked plan, receipt);
  * - a genuine unexpected error (generic exception or an unrelated
  *   `PathTraversalError`) still reports `unexpected`;
@@ -238,7 +238,7 @@ async function runAudit(
   )
 }
 
-/** Historical fingerprint-mismatch control used for absent/malformed configs. */
+/** Historical fingerprint-mismatch control used for absent configs. */
 function historicalMismatchArgs(): AuditArgs {
   return {
     manuscriptFingerprint: "a".repeat(64),
@@ -551,7 +551,7 @@ describe("issue #138 — legitimate configuration keeps the audit flow", () => {
     expect(treeSnapshot(project)).toEqual(before)
   })
 
-  test("malformed JSON in an authorized internal file keeps defaults contract", async () => {
+  test("#192: malformed JSON blocks ingestion, unlike an absent configuration", async () => {
     writeManuscript(project)
     mkdirSync(bancaDir(), { recursive: true })
     writeFileSync(configFile(), "{ invalid }", "utf-8")
@@ -559,7 +559,10 @@ describe("issue #138 — legitimate configuration keeps the audit flow", () => {
 
     const output = await runAudit(project, historicalMismatchArgs())
 
-    assertHistoricalPlanReached(output)
+    expect(output.startsWith("audit validation error\n")).toBe(true)
+    expect(errorCode(output)).toBe("invalid_config")
+    expect(output).not.toContain("config refused")
+    expect(output).not.toContain("{ invalid }")
     expect(treeSnapshot(project)).toEqual(before)
   })
 

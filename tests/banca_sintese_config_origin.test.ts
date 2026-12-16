@@ -16,7 +16,7 @@
  *   diagnosis mapped to the existing public codes (`unsafe_origin`,
  *   `inspection_failed`, `unreadable_origin`), before any synthesis input can
  *   be produced;
- * - absent/regular/malformed/internal-link configurations keep the historical
+ * - absent/regular/internal-link configurations keep the historical
  *   flow (defaults, plan, missing checkpoint, complete synthesis input);
  * - incomplete coverage and missing audit evidence keep their historical
  *   refusals;
@@ -557,7 +557,7 @@ describe("issue #138 — legitimate configuration keeps the synthesis flow", () 
     expect(treeSnapshot(project)).toEqual(before)
   })
 
-  test("malformed JSON in an authorized internal file keeps defaults contract", async () => {
+  test("#192: malformed JSON blocks ingestion, unlike an absent configuration", async () => {
     writeManuscript(project)
     mkdirSync(bancaDir(), { recursive: true })
     writeFileSync(configFile(), "{ invalid }", "utf-8")
@@ -565,7 +565,10 @@ describe("issue #138 — legitimate configuration keeps the synthesis flow", () 
 
     const output = await runSintese(project)
 
-    assertHistoricalPlanReached(output)
+    expect(output.startsWith("synthesis input error\n")).toBe(true)
+    expect(errorCode(output)).toBe("invalid_config")
+    expect(output).not.toContain("config refused")
+    expect(output).not.toContain("{ invalid }")
     expect(treeSnapshot(project)).toEqual(before)
   })
 
@@ -581,7 +584,9 @@ describe("issue #138 — legitimate configuration keeps the synthesis flow", () 
 
     const output = await runSintese(project)
 
-    assertHistoricalPlanReached(output)
+    expect(output.startsWith("synthesis input error\n")).toBe(true)
+    expect(errorCode(output)).toBe("invalid_config")
+    expect(output).not.toContain("config refused")
     expect(treeSnapshot(project)).toEqual(before)
   })
 

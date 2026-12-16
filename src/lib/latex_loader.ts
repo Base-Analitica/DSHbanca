@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { isUtf8 } from "node:buffer"
+import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import path from "node:path"
+import { configIngestionStatus, INGESTION_MESSAGES } from "./ingestion"
 import type { ProjectConfig } from "./config"
+import { PathTraversalError, resolveRealInsideRoot } from "./safe_paths"
 import {
   isAbsoluteDriveOrUncForm,
   normalizePublicPath,
@@ -32,6 +35,11 @@ export type LoaderDiagnosticCode =
   | "chapter_pattern_rejected"
   | "chapter_pattern_malformed"
   | "chapter_discovery_error"
+  | "invalid_config"
+  | "unsupported_format"
+  | "incompatible_format"
+  | "binary_content"
+  | "invalid_encoding"
 
 export interface LoaderDiagnostic {
   code: LoaderDiagnosticCode
@@ -154,8 +162,42 @@ function spanForSlice(
   return { file: publicFile, startLine, endLine, text }
 }
 
-function defaultReadFile(absolutePath: string): string {
-  return readFileSync(absolutePath, "utf8")
+function throwForInvalidContent(content: string | Uint8Array): void {
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content)
+  // Check byte signatures without lossy UTF-8 decoding. A version header alone
+  // is also a valid TeX comment; require an indirect object or PDF trailer.
+  const prefix = bytes.subarray(0, 1024).toString("latin1")
+  // Treat a PDF signature as a file header only at byte zero (after an optional
+  // UTF-8 BOM and ASCII whitespace). A signature after TeX text is ordinary content.
+  if (/^(?:\xef\xbb\xbf)?[\x09-\x0d\x20]*%PDF-\d\.\d/.test(prefix)) {
+    const body = bytes.toString("latin1")
+    if (/(?:^|[\r\n])[\t ]*\d+[\t ]+\d+[\t ]+obj\b|\bstartxref\s+\d+\s+%%EOF/.test(body)) {
+      throw Object.assign(new Error("PDF content"), { code: "PDF_CONTENT" })
+    }
+  }
+  if (bytes.includes(0) || /^PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(prefix)) {
+    throw Object.assign(new Error("binary content"), { code: "BINARY_CONTENT" })
+  }
+  if (typeof content !== "string" && !isUtf8(bytes)) throw Object.assign(new Error("invalid UTF-8"), { code: "INVALID_ENCODING" })
+}
+
+function defaultReadFile(absolutePath: string, projectRoot: string): string {
+  // Canonical confinement and regular-file check occur before opening the target.
+  const canonical = resolveRealInsideRoot(projectRoot, absolutePath)
+  if (!lstatSync(canonical).isFile() || realpathSync(canonical) !== canonical) {
+    throw new PathTraversalError("source is not a canonical regular file")
+  }
+  const bytes = readFileSync(canonical)
+  throwForInvalidContent(bytes)
+  return bytes.toString("utf8")
+}
+
+function ingestionReadCode(err: unknown): LoaderDiagnosticCode | undefined {
+  const code = err && typeof err === "object" && "code" in err ? (err as { code?: string }).code : undefined
+  if (code === "BINARY_CONTENT") return "binary_content"
+  if (code === "INVALID_ENCODING") return "invalid_encoding"
+  if (code === "PDF_CONTENT") return "incompatible_format"
+  return undefined
 }
 
 function isNotFoundError(err: unknown): boolean {
@@ -199,7 +241,7 @@ export function loadLatexManuscript(
   rootFile: string,
   options?: LoadLatexOptions,
 ): TraversalResult {
-  const readFile = options?.readFile ?? defaultReadFile
+  const readFile = options?.readFile ?? ((absolutePath: string) => defaultReadFile(absolutePath, projectRoot))
   const orderedSources: SourceSpan[] = []
   const diagnostics: LoaderDiagnostic[] = []
   let complete = true
@@ -268,6 +310,7 @@ export function loadLatexManuscript(
    */
   const processFile = (absolutePath: string, publicPath: string): void => {
     const content = readFile(absolutePath)
+    if (options?.readFile) throwForInvalidContent(content)
     const lineStarts = buildLineStarts(content)
     const directives = parseLatexIncludes(publicPath, content)
     // Index where this file's expansion begins — used to place empty/include-only markers.
@@ -315,7 +358,7 @@ export function loadLatexManuscript(
           file: publicPath,
           line: directive.line,
           target: directive.target,
-          message: `include cycle detected while expanding '${directive.target}'`,
+          message: "include cycle detected; check nested inclusions",
         })
         cursor = directive.endOffset
         continue
@@ -335,12 +378,12 @@ export function loadLatexManuscript(
               file: publicPath,
               line: directive.line,
               target: directive.target,
-              message: `include file not found: ${directive.target}`,
+              message: "include file not found; check the referenced source",
             })
           } else {
             markIncomplete()
             diagnostics.push({
-              code: "read_error",
+              code: ingestionReadCode(err) ?? "read_error",
               severity: "error",
               file: publicPath,
               line: directive.line,
@@ -387,7 +430,7 @@ export function loadLatexManuscript(
       } else {
         markIncomplete()
         diagnostics.push({
-          code: "read_error",
+          code: ingestionReadCode(err) ?? "read_error",
           severity: "error",
           file: rootPublic,
           message: "failed to read root LaTeX source file",
@@ -492,6 +535,10 @@ function mapDiscoveryCode(
   return "chapter_discovery_error"
 }
 
+function refusedManuscript(code: LoaderDiagnosticCode, message: string): CanonicalLatexManuscriptResult {
+  return { rootFile: SAFE_PUBLIC_ROOT, orderedSources: [], diagnostics: [{ code, severity: "error", message }], complete: false, fingerprint: null, fingerprintVersion: MANUSCRIPT_FINGERPRINT_VERSION }
+}
+
 /**
  * Canonical manuscript representation: main-graph traversal from config,
  * then complementary chapters from `manuscript.chapters`, with complementary
@@ -508,6 +555,13 @@ export function loadCanonicalLatexManuscript(
   options?: LoadLatexOptions,
 ): CanonicalLatexManuscriptResult {
   const fingerprintVersion = MANUSCRIPT_FINGERPRINT_VERSION
+  const configStatus = configIngestionStatus(config)
+  if (configStatus === "invalid_config") return refusedManuscript("invalid_config", INGESTION_MESSAGES.invalid_config)
+  if (configStatus === "incompatible_format") return refusedManuscript("incompatible_format", INGESTION_MESSAGES.incompatible_format)
+  const format = config?.manuscript?.format
+  if (typeof format !== "string" || format.trim().length === 0) return refusedManuscript("invalid_config", INGESTION_MESSAGES.invalid_config)
+  if (format === "markdown" || format === "docx") return refusedManuscript("unsupported_format", INGESTION_MESSAGES.unsupported_format)
+  if (format !== "latex") return refusedManuscript("incompatible_format", INGESTION_MESSAGES.incompatible_format)
 
   // Fail closed on absolute/UNC/drive manuscript.root or main BEFORE normalizePublicPath
   // can turn `/etc` into a project-relative `etc/...` shadow path.
